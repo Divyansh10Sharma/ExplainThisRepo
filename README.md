@@ -164,6 +164,250 @@ agent sees the real file list and decides, then reads only what it chose. `respo
 keeps that freedom from leaking out: however it got there, the answer always comes back in the
 shape of `RepoGuide`, so the React page can rely on the fields.
 
+## What happens when you press Explain, in detail
+
+Here is one whole request, from the click to the guide on screen. Three processes are
+involved, and they only ever talk over HTTP.
+
+**1. The page collects the URL.** `App.jsx` keeps four pieces of state: the URL you typed,
+whether a request is in flight, the latest status line, and the finished guide. Pressing
+**Explain** calls `handleExplain`, which clears any old guide and error first, so you are never
+looking at a stale answer while a new one loads.
+
+**2. `api.js` posts it to the backend.** It sends `{"repo_url": "..."}` to
+`http://localhost:8000/api/explain/stream`. This is the only place in the frontend that knows a
+backend exists.
+
+**3. FastAPI checks the URL before doing any work.** `ExplainRequest` in `schemas.py` has a
+`field_validator` that runs `parse_repo_url`. That function is one regular expression,
+`^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/?$`. If the URL does not match,
+Pydantic raises, FastAPI turns that into a **422** automatically, and nothing else runs. No
+model is called and no GitHub request is made, so a typo costs nothing.
+
+**4. The backend connects to the MCP server.** `explain_repo_steps` in `agent.py` opens an
+`MCPAdapter` pointed at `http://localhost:8001/mcp` and calls `list_tools()`. The MCP server
+replies with its two tools and their JSON schemas, and `MCPAdapter` converts each one into a
+LangChain `StructuredTool`. This is the step that keeps the backend clean: `agent.py` never
+imports `httpx` and never mentions GitHub. It just receives two callable tools.
+
+**5. The agent is built.** `_build_agent` creates `ChatGroq(model=GROQ_MODEL, temperature=0)` —
+temperature 0 so the same repo gives a stable answer — and hands it to `create_agent` with the
+two tools, the system prompt, and `response_format=ToolStrategy(RepoGuide)`. At this point the
+model has **three** things it can call: `list_files`, `read_file`, and the `RepoGuide` schema
+itself.
+
+**6. The agent loop runs.** Instead of `ainvoke`, the streaming path uses `astream_events`,
+which emits an event for everything the agent does. The loop goes:
+
+- the model reads the system prompt and decides to call `list_files`
+- the MCP server fetches the repo's default branch, then its whole file tree in one call, filters
+  it, and returns up to 300 paths
+- the model reads that list and picks files by name — `README.md`, the dependency file, the
+  entry point, a few core modules
+- it calls `read_file` on each, one at a time, getting the first 3,000 characters of each
+- after at most 6 files, it calls the `RepoGuide` schema with its answer
+
+**7. Each step is reported as it happens.** The backend watches for `on_tool_start` events,
+which carry the tool's name and its real arguments — including the exact path being read. It
+turns each into a line of text and sends it as a server-sent event:
+
+```
+data: {"status": "Reading src/itsdangerous/signer.py (5 of up to 6)"}
+```
+
+`api.js` reads the response as a stream rather than waiting for it to finish, splits it on blank
+lines, and calls `onStatus` for each one. That is why the page can say what it is doing right
+now instead of just spinning.
+
+**8. The guide comes back validated.** Because `RepoGuide` was given as the response format,
+LangChain validates the model's answer against the Pydantic model before handing it over. If a
+field is missing or the wrong type, it fails there rather than reaching the page. The backend
+sends it as a final event, `{"guide": {...}}`, and `App.jsx` renders it.
+
+**9. Nothing is stored.** No database, no cache, no session. Ask twice and it does the work
+twice.
+
+### Why the limits are what they are
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| Files listed | 300 | A big repo has thousands of paths. The whole list goes into the prompt, so it has to be capped. |
+| Files read | 6 | Each file costs up to 3,000 characters of prompt. Six is enough to understand a repo. |
+| Characters per file | 3,000 | Groq's free plan allows about 8K tokens a minute. This is the single biggest lever on staying under it. |
+| Temperature | 0 | Same repo, same answer. Useful when demoing. |
+
+The skip list matters more than it looks. Measured on `reduxjs/redux`: the raw tree has **400**
+files, of which **68** are images and **9** are lock files. Filtering those out and dropping
+`node_modules`, `dist`, `vendor` and `.git` is the difference between a usable file list and one
+that wastes the whole token budget on noise.
+
+## How this was built, and what went wrong
+
+Built in five steps, each one run and checked before starting the next, so that when something
+broke it was obvious which part broke.
+
+| Step | Built | Proven by |
+| --- | --- | --- |
+| 1 | MCP server | A script listed and read files from `pallets/flask` over MCP |
+| 2 | The agent, from the terminal | `python agent.py <url>` printed a real guide |
+| 3 | The API and the tests | `POST /api/explain` returned 200; `pytest` passed |
+| 4 | The React page | A guide rendered in the browser |
+| 5 | This README | Three terminals, from scratch |
+
+Everything was checked against the current official docs before being written, not from memory.
+That caught three breaking changes straight away.
+
+### Problem 1: the library had been renamed
+
+The MCP Python SDK is at 2.x, where `FastMCP` is now `MCPServer`, and the transport settings
+moved off the constructor onto `run()` — `MCPServer("x", port=8001)` is a `TypeError`. The
+response fields are snake_case now too, so the first client script failed with:
+
+```
+AttributeError: 'Tool' object has no attribute 'inputSchema'. Did you mean: 'input_schema'?
+```
+
+**Lesson:** half the published examples for this SDK are for 1.x. Check the installed version's
+own source, not a blog post.
+
+### Problem 2: tool errors were being swallowed
+
+Asking for a repo that does not exist returned this, and nothing more:
+
+```
+Error executing tool list_files
+```
+
+The reason the message was missing turned out to be deliberate. The SDK treats any unexpected
+exception as a crash and hides its text from the client, so a bug can't leak internals to a
+model. A failure you *expect* has to say so by raising `ToolError`:
+
+```python
+raise ToolError(f"Repo not found: {owner}/{repo}")
+```
+
+With that change the agent sees `Repo not found: pallets/does-not-exist-xyz` and can act on it.
+
+### Problem 3: Groq refused the structured output
+
+This is the real one. The obvious code — passing the Pydantic model straight in as
+`response_format=RepoGuide` — failed on the very first run with a live key:
+
+```
+groq.BadRequestError: Error code: 400 - {'error': {'message':
+'json mode cannot be combined with tool/function calling',
+'type': 'invalid_request_error', 'param': 'response_format'}}
+```
+
+What happened: when you hand `create_agent` a bare schema, LangChain picks a strategy for you.
+Groq advertises native JSON mode, so LangChain chose `ProviderStrategy`, which switches the API
+into JSON mode. But this agent must also call `list_files` and `read_file`, and Groq will not
+run JSON mode and tool calling in the same request. The two requirements are mutually exclusive
+on this provider.
+
+The fix is to ask for the structured output as a tool call instead, so everything travels the
+same channel:
+
+```python
+response_format=ToolStrategy(RepoGuide)
+```
+
+**Lesson, and the useful thing to understand here:** the automatic strategy is chosen from what
+the *provider* supports, not from what your *agent* needs. Any agent that has tools **and**
+structured output on a provider whose JSON mode excludes tool calling will hit this. It is the
+clearest reason `ToolStrategy` and `ProviderStrategy` exist as separate things.
+
+### Problem 4: it worked, then crashed on `print`
+
+The very next run produced a correct guide and then died:
+
+```
+UnicodeEncodeError: 'charmap' codec can't encode character '\u2011' in position 889
+```
+
+The agent had done its job perfectly. The guide described Flask's `__init__.py` as "Public API
+re‑exports" using a non-breaking hyphen, and the Windows console's default code page cannot
+print it. Nothing was wrong with the code — only with the terminal. Fixed by setting
+`PYTHONIOENCODING=utf-8` for that command rather than changing the program, since the API and
+the web page were never affected: JSON over HTTP is always UTF-8.
+
+**Lesson:** read the traceback's last frame before changing anything. This one pointed at
+`print`, not at the agent.
+
+### Problem 5: the rate limit was real, and invisible
+
+Adding console logging immediately showed something that had been happening unseen:
+
+```
+16:50:40  POST https://api.groq.com/... "HTTP/1.1 429 Too Many Requests"
+16:50:40  Retrying request to /openai/v1/chat/completions in 4.000000 seconds
+16:50:45  POST https://api.groq.com/... "HTTP/1.1 200 OK"
+```
+
+The free plan's limit is being hit on ordinary runs, and the Groq SDK quietly retries before the
+app's own 20-second retry ever fires. Without logs this only looked like "it's a bit slow".
+
+**Lesson:** a slow request and a silently-retried request look identical from the outside. Log
+the boundaries you don't control.
+
+### Decisions, and why
+
+**The MCP server is a separate process, not a module.** Importing two functions would have been
+less work. Keeping them behind MCP means the backend has no GitHub code at all, the same server
+works unchanged in any other MCP client such as Claude Desktop, and swapping GitHub for GitLab
+touches one file. That is the whole point of the project.
+
+**The agent chooses the files; there is no hardcoded list.** Which files explain a repo depends
+on the repo. Flask wants `pyproject.toml` and `src/flask/app.py`; Express wants `package.json`
+and `lib/express.js`. A fixed list would need a rule per ecosystem. This was confirmed in
+practice — the same unchanged code produced a Python stack for Flask and a Node stack for
+Express.
+
+**`MCPAdapter` instead of wrapping the tools by hand.** Hand-wrapping would have avoided one
+dependency and cost about 25 lines of conversion code. The adapter is the documented path and
+keeps `agent.py` small enough to read in one sitting. It is still beta, and it warns about that
+on import, which is a fair trade here but would need thinking about in production.
+
+**No 404 for a missing repo.** An earlier version checked GitHub from `main.py` before calling
+the agent, purely so the API could return a clean 404. It worked, but it put GitHub knowledge
+back into the backend and undid the separation above. It was removed deliberately. Now a missing
+repo reaches the agent, `list_files` fails, the agent reads that failure as a tool result, and
+the guide says "not found". The honest trade: a cleaner backend, a less precise status code.
+
+**Streaming is a second endpoint, not a replacement.** `/api/explain` still returns a plain
+`RepoGuide`, exactly as specified, and the tests cover it. `/api/explain/stream` was added
+beside it. Rewriting the original would have broken its contract and its tests to serve a
+feature the page alone needs.
+
+**`how_to_run` is allowed to say "not found".** The agent reports `["not found"]` for libraries
+like `requests` and `express`, and `["flask run"]` for Flask. At first this looked like a bug,
+since Express's README does contain `npm install express`. Checking the actual bytes showed that
+command sits at character 1,900 of the README, well inside the 3,000-character window — so the
+agent read it and chose not to call it a *run* step, because a library is not something you run.
+It is being conservative in the direction the prompt asks for: say "not found" rather than
+guess. Left as is, on purpose.
+
+### What changed from the original plan
+
+| Planned | Final | Why |
+| --- | --- | --- |
+| `response_format=RepoGuide` | `response_format=ToolStrategy(RepoGuide)` | Groq rejects JSON mode alongside tools |
+| `raise ValueError` in the tools | `raise ToolError` | Otherwise the message never reaches the agent |
+| 404 when a repo is missing | No 404 | Keeping GitHub out of the backend was worth more |
+| One endpoint | A streaming one beside it | A 90-second wait with no feedback looks broken |
+| Tests for the parser and limits | Those, plus the endpoint | 30 tests became 35 |
+
+### How long it actually takes
+
+| Repo | Files after filtering | Time |
+| --- | --- | --- |
+| `pallets/itsdangerous` | 47 | 36s |
+| `psf/requests` | — | 1m 31s |
+| `pallets/flask` | 228 | 2m 34s |
+
+Most of that is the model thinking between six sequential tool calls, not network time. Smaller
+repos are much faster, which is why `itsdangerous` is the one to demo.
+
 ## Files
 
 ```
