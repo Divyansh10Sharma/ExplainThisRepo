@@ -1,5 +1,6 @@
 """MCP server with two tools that read a public GitHub repo."""
 
+import logging
 import os
 
 import httpx
@@ -24,6 +25,8 @@ SKIP_NAMES = {
     "composer.lock",
 }
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp")
+
+log = logging.getLogger("mcp-server")
 
 mcp = MCPServer("github-repo-reader")
 
@@ -67,11 +70,14 @@ async def list_files(owner: str, repo: str) -> list[str]:
         )
         tree.raise_for_status()
 
+    log.info("list_files %s/%s on branch %s", owner, repo, branch)
+
     paths = [
         item["path"]
         for item in tree.json()["tree"]
         if item["type"] == "blob" and _keep(item["path"])
     ]
+    log.info("list_files -> %d files kept of %d", len(paths[:MAX_FILES]), len(paths))
     return paths[:MAX_FILES]
 
 
@@ -87,8 +93,10 @@ async def read_file(owner: str, repo: str, path: str) -> str:
     if response.status_code == 404:
         raise ToolError(f"File not found: {path}")
     response.raise_for_status()
+    log.info("read_file %s/%s %s -> %d chars", owner, repo, path, len(response.text[:MAX_CHARS]))
     return response.text[:MAX_CHARS]
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     mcp.run(transport="streamable-http", host="localhost", port=8001)

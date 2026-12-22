@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { explainRepo } from "./api";
+import { explainRepoStreaming } from "./api";
 import RepoForm from "./components/RepoForm";
 import RepoGuide from "./components/RepoGuide";
 
@@ -10,20 +10,23 @@ export default function App() {
   const [error, setError] = useState("");
   const [guide, setGuide] = useState(null);
   const [guideUrl, setGuideUrl] = useState("");
+  const [status, setStatus] = useState("");
 
   async function handleExplain() {
     setLoading(true);
     setError("");
     setGuide(null);
+    setStatus("Starting...");
 
     try {
-      const result = await explainRepo(url.trim());
+      const result = await explainRepoStreaming(url.trim(), setStatus);
       setGuide(result);
       setGuideUrl(url.trim().replace(/\/$/, ""));
     } catch (problem) {
       setError(problem.message);
     } finally {
       setLoading(false);
+      setStatus("");
     }
   }
 
@@ -37,7 +40,12 @@ export default function App() {
 
       <RepoForm url={url} onUrlChange={setUrl} onSubmit={handleExplain} loading={loading} />
 
-      {loading && <p className="status">Reading the repo. This takes a few seconds.</p>}
+      {loading && (
+        <p className="status">
+          <span className="spinner" aria-hidden="true" />
+          {status}
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
       {guide && <RepoGuide guide={guide} repoUrl={guideUrl} />}
     </main>

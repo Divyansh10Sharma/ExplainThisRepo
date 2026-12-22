@@ -9,7 +9,7 @@ from pydantic import ValidationError
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from mcp_server.server import MAX_CHARS, MAX_FILES, _keep  # noqa: E402
-from schemas import ExplainRequest, parse_repo_url  # noqa: E402
+from schemas import ExplainRequest, RepoGuide, parse_repo_url  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -88,3 +88,82 @@ def test_keep_allows_source_files(path):
 )
 def test_keep_skips_noise(path):
     assert _keep(path) is False
+
+
+# --- the API endpoint ---------------------------------------------------------
+
+
+@pytest.fixture
+def client():
+    """A test client with the agent replaced, so no key and no network are needed."""
+    from fastapi.testclient import TestClient
+
+    import main
+
+    return TestClient(main.app), main
+
+
+SAMPLE_GUIDE = {
+    "summary": "A tiny library.",
+    "tech_stack": ["Python"],
+    "how_to_run": ["not found"],
+    "key_files": [{"path": "src/lib.py", "purpose": "The whole library."}],
+    "start_here": ["README.md"],
+    "files_read": ["README.md", "src/lib.py"],
+}
+
+
+def test_explain_returns_a_guide(client, monkeypatch):
+    test_client, main = client
+
+    async def fake_explain(owner, repo):
+        assert (owner, repo) == ("pallets", "flask")
+        return RepoGuide(**SAMPLE_GUIDE)
+
+    monkeypatch.setattr(main, "explain_repo", fake_explain)
+    response = test_client.post(
+        "/api/explain", json={"repo_url": "https://github.com/pallets/flask"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == SAMPLE_GUIDE
+
+
+def test_explain_rejects_a_bad_url_with_422(client):
+    test_client, _ = client
+    response = test_client.post("/api/explain", json={"repo_url": "https://gitlab.com/a/b"})
+
+    assert response.status_code == 422
+
+
+def test_explain_needs_a_repo_url(client):
+    test_client, _ = client
+    assert test_client.post("/api/explain", json={}).status_code == 422
+
+
+def test_explain_turns_an_agent_failure_into_502(client, monkeypatch):
+    test_client, main = client
+
+    async def fake_explain(owner, repo):
+        raise RuntimeError("Groq is down")
+
+    monkeypatch.setattr(main, "explain_repo", fake_explain)
+    response = test_client.post(
+        "/api/explain", json={"repo_url": "https://github.com/pallets/flask"}
+    )
+
+    assert response.status_code == 502
+    assert "Groq is down" in response.json()["detail"]
+
+
+def test_cors_allows_the_vite_dev_server(client):
+    test_client, _ = client
+    response = test_client.options(
+        "/api/explain",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
