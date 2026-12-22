@@ -1,0 +1,148 @@
+:root {
+  --ink: #1b1f24;
+  --muted: #5c6670;
+  --line: #e1e5ea;
+  --accent: #2b6cb0;
+  --bg: #f7f8fa;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+  line-height: 1.55;
+}
+
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+}
+
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.9rem;
+}
+
+.lead {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+}
+
+.repo-form {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.repo-form input {
+  flex: 1;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 1rem;
+  font-family: inherit;
+}
+
+.repo-form input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.repo-form button {
+  padding: 0.6rem 1.25rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.repo-form button:disabled {
+  background: #a9b4c0;
+  cursor: not-allowed;
+}
+
+.status {
+  color: var(--muted);
+}
+
+.error {
+  padding: 0.75rem 1rem;
+  border: 1px solid #f0c0c0;
+  border-radius: 6px;
+  background: #fdf1f1;
+  color: #9b2c2c;
+}
+
+.guide section {
+  padding: 1.25rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.guide h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.guide p {
+  margin: 0;
+}
+
+.guide ul,
+.guide ol {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.guide li {
+  margin-bottom: 0.35rem;
+}
+
+.guide a {
+  color: var(--accent);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.guide a:hover {
+  text-decoration: underline;
+}
+
+.guide code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  background: #eef0f3;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.9rem;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0;
+  list-style: none;
+}
+
+.tags li {
+  margin: 0;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  font-size: 0.85rem;
+}
