@@ -7,19 +7,44 @@ writes you a short guide to the project. Nothing is saved: every answer is built
 
 ```mermaid
 flowchart LR
-  A[React page] -->|POST repo_url| B[FastAPI]
-  B --> C[LangChain agent with ChatGroq]
-  C -->|list_files, read_file| D[MCP server]
-  D --> E[GitHub API]
-  C -->|guide| B --> A
+  Page[React page] -->|POST repo_url| API[FastAPI]
+  API --> L
+
+  subgraph Graph["LangGraph &mdash; backend/graph.py"]
+    L[list_files] --> P[pick_files]
+    P --> R[read_files]
+    R --> W[write_guide]
+  end
+
+  L -. list_files .-> MCP[MCP server]
+  R -. read_file .-> MCP
+  MCP --> GH[(GitHub API)]
+
+  P -. "which files?" .-> Groq{{ChatGroq}}
+  W -. "write the guide" .-> Groq
+
+  W -->|RepoGuide| API
+  API -.->|live progress| Page
+
+  style P fill:#fff3cd,stroke:#d9a406
+  style W fill:#fff3cd,stroke:#d9a406
 ```
 
-1. The page sends the URL to FastAPI.
-2. FastAPI gives the agent the owner and repo name.
-3. The agent calls `list_files`, picks up to 6 important files (README, dependency file,
-   entry point, core modules) and calls `read_file` on each.
-4. The agent returns the guide as structured output (the `RepoGuide` model).
-5. FastAPI returns it and the page shows it.
+The two shaded nodes are the only ones that call the model. The other two are plain Python.
+
+1. The page sends the URL to FastAPI, which checks its shape and rejects a bad one with a
+   422 before any work starts.
+2. **`list_files`** asks the MCP server for the repo's file paths, filtered and capped at 300.
+   No model call.
+3. **`pick_files`** asks the model which files matter. `enforce_limit` then cuts that answer
+   down to at most 6 paths that really exist in the repo.
+4. **`read_files`** reads each chosen file through the MCP server, 3,000 characters each.
+   No model call.
+5. **`write_guide`** asks the model for the guide, validated against the `RepoGuide` model.
+6. Every step is sent to the page as it happens, so you can watch it work. The guide arrives
+   last.
+
+One request costs **two** calls to Groq, whichever repo you point it at.
 
 ## Keys you need
 
