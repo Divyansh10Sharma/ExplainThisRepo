@@ -7,7 +7,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from agent import explain_repo, explain_repo_steps
+# The graph in graph.py is the one the API uses. agent.py holds the earlier
+# create_agent version, which still works: swap the import to compare them.
+from graph import explain_repo, explain_repo_steps
 from schemas import ExplainRequest, RepoGuide, parse_repo_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")

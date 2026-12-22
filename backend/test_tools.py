@@ -9,6 +9,7 @@ from pydantic import ValidationError
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from mcp_server.server import MAX_CHARS, MAX_FILES, _keep  # noqa: E402
+from graph import MAX_FILES_TO_READ, enforce_limit  # noqa: E402
 from schemas import ExplainRequest, RepoGuide, parse_repo_url  # noqa: E402
 
 
@@ -167,3 +168,47 @@ def test_cors_allows_the_vite_dev_server(client):
     )
 
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+# --- the graph's six-file limit ----------------------------------------------
+
+
+def test_limit_caps_at_six():
+    available = [f"file{n}.py" for n in range(20)]
+    wanted = available[:12]
+
+    assert len(enforce_limit(wanted, available)) == MAX_FILES_TO_READ
+
+
+def test_limit_drops_files_that_do_not_exist():
+    available = ["README.md", "main.py"]
+    wanted = ["README.md", "invented.py", "main.py", "also/made/up.txt"]
+
+    assert enforce_limit(wanted, available) == ["README.md", "main.py"]
+
+
+def test_limit_drops_duplicates():
+    available = ["README.md", "main.py"]
+    wanted = ["README.md", "README.md", "main.py", "README.md"]
+
+    assert enforce_limit(wanted, available) == ["README.md", "main.py"]
+
+
+def test_limit_keeps_the_models_order():
+    available = ["a.py", "b.py", "c.py"]
+
+    assert enforce_limit(["c.py", "a.py", "b.py"], available) == ["c.py", "a.py", "b.py"]
+
+
+def test_limit_returns_nothing_when_every_path_is_invented():
+    assert enforce_limit(["nope.py", "also-nope.py"], ["README.md"]) == []
+
+
+def test_limit_counts_only_real_files_towards_the_cap():
+    """An invented path must not use up one of the six slots."""
+    available = [f"file{n}.py" for n in range(10)]
+    wanted = ["ghost.py", *available[:6]]
+
+    chosen = enforce_limit(wanted, available)
+    assert chosen == available[:6]
+    assert len(chosen) == MAX_FILES_TO_READ
